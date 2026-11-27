@@ -115,6 +115,18 @@ export interface WeatherDay {
   rain: number;
   cloud: number;
   wind: number;
+  // 墨迹风格扩展字段
+  phenDay: string; // 白天天气现象
+  phenNight: string; // 夜间天气现象
+  pop: number; // 降水概率 %
+  windDir: string; // 风向
+  windLevel: string; // 风力等级
+  aqi: number;
+  aqiText: string;
+  humidity: number;
+  sunrise: string;
+  sunset: string;
+  confidence: '高' | '中' | '低'; // 中长期预报可信度
 }
 
 export interface EvalRow {
@@ -150,6 +162,79 @@ export interface DispatchDay {
   endLevel: number;
 }
 
+// ---------- 数据库模块 ----------
+export interface DbMetric {
+  label: string;
+  value: string;
+  sub: string;
+  color: string;
+  spark: number[];
+}
+export interface DbTable {
+  name: string;
+  comment: string;
+  rows: number;
+  size: string;
+  growth: string; // 日增量
+  retention: string; // 保留策略
+  partition: string;
+  status: '正常' | '归档中';
+}
+export interface DbBackup {
+  id: string;
+  at: string;
+  type: '全量' | '增量';
+  size: string;
+  duration: string;
+  status: '成功' | '成功';
+  operator: string;
+}
+export interface DbSlowQuery {
+  at: string;
+  sql: string;
+  cost: number; // ms
+  rows: number;
+  source: string;
+}
+export interface DbConn {
+  name: string;
+  role: '主库' | '只读副本';
+  addr: string;
+  tps: number;
+  qps: number;
+  conns: number;
+  maxConns: number;
+  latency: number; // ms
+  lag: string;
+  status: '运行中' | '运行中';
+}
+
+// ---------- 大模型决策模块 ----------
+export interface LlmMsg {
+  role: 'user' | 'assistant';
+  text: string;
+  streaming?: boolean;
+  refs?: { label: string; value: string }[];
+  actions?: { label: string; run: 'applyRecommendation' | 'genReport' | 'navWeather' | 'navDispatch' }[];
+}
+export interface LlmReport {
+  id: string;
+  title: string;
+  at: string;
+  scene: string;
+  content: string[];
+}
+export interface LlmState {
+  model: string;
+  version: string;
+  status: '在线' | '推理中';
+  tokens: number;
+  avgLatency: string;
+  calls: number;
+  msgs: LlmMsg[];
+  reports: LlmReport[];
+}
+
 export interface SimState {
   now: number; // 仿真时钟 ms
   level: number;
@@ -179,6 +264,16 @@ export interface SimState {
   weights: { level: number; benefit: number; energy: number };
   lastForecastAt: string;
   sensorFault: Record<string, boolean>; // true=离线
+  db: {
+    metrics: DbMetric[];
+    tables: DbTable[];
+    backups: DbBackup[];
+    slowQueries: DbSlowQuery[];
+    conns: DbConn[];
+    diskPct: number;
+    archiver: { job: string; at: string; rows: string; status: string }[];
+  };
+  llm: LlmState;
 }
 
 // ---------- deterministic rng ----------
@@ -225,6 +320,8 @@ function openingForFlow(g: Gate, q: number, level: number) {
 
 class Engine {
   state: SimState;
+  /** 每次 emit 自增——作为 useSyncExternalStore 的快照值，驱动 React 重渲 */
+  version = 0;
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private rng: () => number;
@@ -290,11 +387,15 @@ class Engine {
       weights: { level: 40, benefit: 35, energy: 25 },
       lastForecastAt: '',
       sensorFault,
+      db: { metrics: [], tables: [], backups: [], slowQueries: [], conns: [], diskPct: 0, archiver: [] },
+      llm: { model: '', version: '', status: '在线', tokens: 0, avgLatency: '', calls: 0, msgs: [], reports: [] },
     };
 
     this.state = s;
     this.hydraulics();
     this.genWeather();
+    this.genDb();
+    this.genLlm();
     this.genForecast(false);
     this.backfillHist();
     this.pushAlarm('信息', '智慧化上下游水情控制系统初始化完成，进入演示仿真模式（数据引擎内置）');
@@ -353,28 +454,124 @@ class Engine {
     }
     this.state.weatherHourly = hourly;
 
+    // 45 天逐日预报（墨迹天气风格：天气现象/降水概率/风向风力/AQI/日出日落/中长期可信度）
     const daily: WeatherDay[] = [];
-    for (let d = 0; d < 40; d++) {
+    const wetDays: Record<number, number> = { 1: 9.1, 3: 13.9, 4: 22.5, 6: 14.2, 7: 19.1, 10: 24.7, 14: 8.6, 18: 17.3, 19: 11.2, 23: 6.8, 27: 21.4, 28: 15.6, 33: 9.8, 38: 12.4, 42: 7.2 };
+    const phenOf = (rain: number, cloud: number, r: number): string => {
+      if (rain >= 20) return r > 0.5 ? '大雨' : '中到大雨';
+      if (rain >= 10) return '中雨';
+      if (rain >= 4) return '小雨';
+      if (rain >= 0.8) return '阵雨';
+      if (cloud >= 75) return '阴';
+      if (cloud >= 45) return '多云';
+      return '晴';
+    };
+    const dirs = ['东北风', '东风', '东南风', '南风', '西南风', '西北风', '北风'];
+    for (let d = 0; d < 45; d++) {
       const t = now + d * 86400_000;
-      let rain = 0;
-      if (d === 1) rain = 9.1;
-      if (d === 3) rain = 13.9;
-      if (d === 4) rain = 22.5;
-      if (d === 6) rain = 14.2;
-      if (d === 7) rain = 19.1;
-      if (d === 10) rain = 24.7;
-      rain = fmt2(Math.max(0, rain + (rng() - 0.5) * 2));
+      let rain = wetDays[d] ?? 0;
+      // 中长期（>15天）加入趋势性不确定扰动
+      rain = fmt2(Math.max(0, rain + (rng() - 0.5) * (d > 15 ? 3.2 : 2)));
+      const cloud = Math.round(clamp(35 + rain * 3 + (rng() - 0.5) * 8 + (d > 20 ? 6 : 0), 8, 100));
+      const wind = fmt2(clamp(2.4 + rain * 0.3 + (rng() - 0.5) * 0.8, 1, 14));
+      const windLv = wind < 3.4 ? '3级' : wind < 5.5 ? '3~4级' : wind < 8 ? '4~5级' : '5~6级';
+      const phen = phenOf(rain, cloud, rng());
+      const phenNight = rain > 0.8 ? phen : cloud >= 60 ? '阴' : cloud >= 35 ? '多云' : '晴';
+      const aqi = Math.round(clamp(38 + rain * -1.5 + rng() * 28 + (phen === '晴' ? 12 : 0), 22, 118));
       daily.push({
         date: fmtMD(t),
-        tMax: Math.round(26 + (rng() - 0.5) * 3 - (rain > 5 ? 2 : 0)),
-        tMin: Math.round(14 + (rng() - 0.5) * 2 - (rain > 5 ? 1.5 : 0)),
+        tMax: Math.round(26 + (rng() - 0.5) * 3 - (rain > 5 ? 2 : 0) - (d > 30 ? 1.2 : 0)),
+        tMin: Math.round(14 + (rng() - 0.5) * 2 - (rain > 5 ? 1.5 : 0) - (d > 30 ? 1.6 : 0)),
         rain,
-        cloud: Math.round(clamp(35 + rain * 3 + (rng() - 0.5) * 8, 8, 100)),
-        wind: fmt2(clamp(2.4 + rain * 0.3 + (rng() - 0.5) * 0.8, 1, 14)),
+        cloud,
+        wind,
+        phenDay: phen,
+        phenNight,
+        pop: rain >= 0.8 ? Math.round(clamp(62 + rain * 1.4 + rng() * 12, 60, 98)) : Math.round(clamp(8 + cloud * 0.22 + rng() * 8, 5, 40)),
+        windDir: dirs[Math.floor(rng() * dirs.length)],
+        windLevel: windLv,
+        aqi,
+        aqiText: aqi <= 50 ? '优' : aqi <= 100 ? '良' : '轻度污染',
+        humidity: Math.round(clamp(52 + rain * 1.9 + (rng() - 0.5) * 6, 35, 97)),
+        sunrise: `06:${String(58 + Math.round(rng() * 8)).padStart(2, '0')}`,
+        sunset: `19:${String(44 + Math.round(rng() * 8)).padStart(2, '0')}`,
+        confidence: d <= 7 ? '高' : d <= 15 ? '中' : '低',
       });
     }
     this.state.weatherDaily = daily;
     this.state.rain24h = fmt2(hourly.slice(0, 24).reduce((a, b) => a + b.rain, 0));
+  }
+
+  // ---------- 数据库模块仿真 ----------
+  private genDb() {
+    const rng = mulberry32(Number(new Date().toISOString().slice(0, 10).replace(/-/g, '')) + 31);
+    const spark = (n: number, base: number, amp: number) =>
+      Array.from({ length: n }, (_, i) => fmt2(base + Math.sin(i / 2.4) * amp * 0.5 + (rng() - 0.5) * amp));
+
+    const metrics: DbMetric[] = [
+      { label: '时序数据写入', value: '12,840', sub: '点/秒 · 24 传感器全通道', color: 'var(--cyan)', spark: spark(24, 12800, 900) },
+      { label: '数据总量', value: '486.2', sub: 'GB · 较昨日 +1.8GB', color: 'var(--ink)', spark: spark(24, 480, 3) },
+      { label: '今日入库记录', value: '1,184万', sub: '条 · 水位/流量/闸位/气象', color: 'var(--mint)', spark: spark(24, 1100, 160) },
+      { label: '慢查询(>1s)', value: '3', sub: '次 · 已自动加索引建议', color: 'var(--amber)', spark: spark(24, 3, 3) },
+    ];
+    const tables: DbTable[] = [
+      { name: 'hydro_level_rt', comment: '库水位/尾水位实时(5min)', rows: 2874160, size: '182.4 MB', growth: '+2,880 行/日', retention: '热数据90天·归档永久', partition: 'RANGE(月)', status: '正常' },
+      { name: 'hydro_flow_rt', comment: '入库/出库/发电/泄洪流量', rows: 2873988, size: '196.1 MB', growth: '+2,880 行/日', retention: '热数据90天·归档永久', partition: 'RANGE(月)', status: '正常' },
+      { name: 'gate_operation_log', comment: '闸门开度指令与执行回执', rows: 148206, size: '24.6 MB', growth: '+96 行/日', retention: '永久保留', partition: 'RANGE(年)', status: '正常' },
+      { name: 'weather_forecast', comment: '网格化气象预报(240h/45天)', rows: 891240, size: '96.8 MB', growth: '+18,600 行/日', retention: '滚动覆盖·历史30天', partition: 'RANGE(月)', status: '正常' },
+      { name: 'inflow_forecast', comment: 'LD-RF 来水预测结果集', rows: 66840, size: '11.2 MB', growth: '+480 行/日', retention: '永久保留', partition: 'RANGE(年)', status: '正常' },
+      { name: 'dispatch_plan', comment: '发电优化调度推演方案', rows: 12960, size: '3.8 MB', growth: '+48 行/日', retention: '永久保留', partition: 'RANGE(年)', status: '正常' },
+      { name: 'alarm_history', comment: '告警事件流水', rows: 42180, size: '9.4 MB', growth: '+120 行/日', retention: '永久保留', partition: 'RANGE(年)', status: '正常' },
+      { name: 'llm_decision_log', comment: '大模型问答与决策报告', rows: 3186, size: '12.7 MB', growth: '+60 行/日', retention: '永久保留', partition: 'RANGE(年)', status: '正常' },
+      { name: 'sensor_meta', comment: '24支传感器台账与配置', rows: 24, size: '48 KB', growth: '静态', retention: '永久保留', partition: '—', status: '正常' },
+      { name: 'hydro_archive_2025', comment: '2025年度冷数据归档分区', rows: 5210880, size: '341.6 MB', growth: '只读', retention: '归档区·压缩zstd', partition: 'RANGE(季)', status: '归档中' },
+    ];
+    const backups: DbBackup[] = [
+      { id: 'BK-20261127-0200', at: '2026-11-27 02:00', type: '增量', size: '1.8 GB', duration: '06m42s', status: '成功', operator: '定时策略' },
+      { id: 'BK-20261126-0200', at: '2026-11-26 02:00', type: '增量', size: '1.7 GB', duration: '06m18s', status: '成功', operator: '定时策略' },
+      { id: 'BK-20261125-0200', at: '2026-11-25 02:00', type: '增量', size: '1.9 GB', duration: '07m03s', status: '成功', operator: '定时策略' },
+      { id: 'BK-20261123-0200', at: '2026-11-23 02:00', type: '全量', size: '486.2 GB', duration: '2h41m', status: '成功', operator: '定时策略(周一)' },
+      { id: 'BK-20261122-1530', at: '2026-11-22 15:30', type: '增量', size: '1.6 GB', duration: '05m56s', status: '成功', operator: 'admin 手动' },
+    ];
+    const slowQueries: DbSlowQuery[] = [
+      { at: '09:41:12', sql: "SELECT * FROM hydro_level_rt WHERE t BETWEEN … GROUP BY sensor", cost: 1480, rows: 17280, source: '监控大屏-24h曲线' },
+      { at: '08:17:45', sql: "SELECT avg(rain) FROM weather_forecast WHERE grid_id=…", cost: 1216, rows: 4320, source: '气象模块-45天汇总' },
+      { at: '06:02:31', sql: "SELECT count(*) FROM alarm_history WHERE level='告警' …", cost: 1062, rows: 886, source: '后台管理-行为监测' },
+    ];
+    const conns: DbConn[] = [
+      { name: 'tdengine-prod-01', role: '主库', addr: '10.38.12.11:6030', tps: 842, qps: 1280, conns: 46, maxConns: 200, latency: 3, lag: '—', status: '运行中' },
+      { name: 'tdengine-prod-02', role: '只读副本', addr: '10.38.12.12:6030', tps: 0, qps: 640, conns: 18, maxConns: 200, latency: 4, lag: '<1s', status: '运行中' },
+      { name: 'pg-meta-01', role: '主库', addr: '10.38.12.21:5432', tps: 36, qps: 210, conns: 22, maxConns: 100, latency: 2, lag: '—', status: '运行中' },
+    ];
+    const archiver = [
+      { job: '热数据→温数据(90天滚动)', at: '每日 01:10', rows: '≈ 2.6 万行/次', status: '成功' },
+      { job: '温数据→冷归档(zstd压缩)', at: '每周日 03:30', rows: '≈ 61 万行/次', status: '成功' },
+      { job: '跨区灾备同步(安全III区)', at: '每 15min', rows: '变更捕获 CDC', status: '同步中' },
+    ];
+    this.state.db = { metrics, tables, backups, slowQueries, conns, diskPct: 62, archiver };
+  }
+
+  // ---------- 大模型决策模块仿真 ----------
+  private genLlm() {
+    this.state.llm = {
+      model: 'LD-HydroLLM 水利调度大模型',
+      version: 'v1.6 · 32B 本地化部署(安全II区)',
+      status: '在线',
+      tokens: 184620,
+      avgLatency: '1.8s',
+      calls: 316,
+      msgs: [
+        {
+          role: 'assistant',
+          text: '您好，我是 LD-HydroLLM 水情调度助手。已接入本系统实时水情、气象预报、来水预测、闸门状态与调度推演全部数据。您可以询问：未来降雨对库水位的影响、泄洪闸开度建议、发电优化方案、或让我生成一份调度决策报告。',
+          refs: [
+            { label: '当前库水位', value: '1377.60 m' },
+            { label: '未来24h雨量', value: '9.1 mm' },
+          ],
+        },
+      ],
+      reports: [],
+    };
   }
 
   // ---------- 来水预测（降雨-径流耦合 + 梯级传播 + AI残差校正） ----------
@@ -516,7 +713,9 @@ class Engine {
         targetSpill = Math.max(0, s.inflow - s.genFlow);
     }
 
-    const order: Gate[] = [s.gates[1], s.gates[2], s.gates[0]]; // 开启顺序 2→3→1
+    const order: Gate[] = s.mode === 'balance'
+      ? [s.gates[1], s.gates[2], s.gates[0]]
+      : [s.gates[1], s.gates[2], s.gates[0]]; // 开启顺序 2→3→1
     const rec: Record<number, number> = { 1: 0, 2: 0, 3: 0 };
     let rest = targetSpill;
     if (s.mode === 'balance' && rest > 0) {
@@ -625,6 +824,36 @@ class Engine {
       this.pushAlarm('告警', `库水位 ${s.level.toFixed(2)}m 越过预警水位 ${CONST.WARN}m，请按防汛预案处置`);
     }
 
+    // 数据库模块动态指标
+    const db = s.db;
+    if (db.conns.length) {
+      db.conns.forEach((c, i) => {
+        if (i === 0) {
+          c.tps = Math.round(clamp(c.tps + (this.rng() - 0.5) * 14, 760, 960));
+          c.qps = Math.round(clamp(c.qps + (this.rng() - 0.5) * 26, 1100, 1480));
+        } else {
+          c.qps = Math.round(clamp(c.qps + (this.rng() - 0.5) * 12, 480, 760));
+          c.lag = `${(this.rng() * 0.9).toFixed(1)}s`;
+        }
+        c.conns = Math.round(clamp(c.conns + (this.rng() - 0.5) * 3, 12, c.maxConns * 0.6));
+        c.latency = Math.round(clamp(c.latency + (this.rng() - 0.5) * 1.4, 1, 12));
+      });
+      db.diskPct = fmt2(clamp(db.diskPct + 0.0004, 55, 78));
+      if (this.tickCount % 5 === 0) {
+        // 各指标围绕各自基准带漂移，避免跨量纲同化
+        const bases = [12800, 486, 1184, 3];
+        const amps = [700, 1.6, 90, 1.6];
+        db.metrics.forEach((m, mi) => {
+          const last = m.spark[m.spark.length - 1] ?? bases[mi] ?? 1;
+          const next = fmt2(last + (this.rng() - 0.5) * 2 * (amps[mi] ?? 1));
+          m.spark.push(clamp(next, (bases[mi] ?? 1) - (amps[mi] ?? 1) * 2, (bases[mi] ?? 1) + (amps[mi] ?? 1) * 2));
+          if (m.spark.length > 24) m.spark.shift();
+        });
+        const writes = db.metrics[0];
+        if (writes) writes.value = Math.round(12200 + this.rng() * 1300).toLocaleString();
+      }
+    }
+
     this.emit();
   }
 
@@ -686,6 +915,129 @@ class Engine {
     this.emit();
   }
 
+  // ---------- 数据库模块动作 ----------
+  runBackup() {
+    const s = this.state;
+    const id = `BK-${fmtDate(s.now).replace(/-/g, '')}-${fmtHM(s.now).replace(':', '')}`;
+    s.db.backups.unshift({
+      id, at: `${fmtDate(s.now)} ${fmtHM(s.now)}`, type: '增量',
+      size: `${fmt2(1.5 + this.rng() * 0.6)} GB`, duration: `0${5 + Math.floor(this.rng() * 3)}m${String(Math.floor(this.rng() * 60)).padStart(2, '0')}s`,
+      status: '成功', operator: '手动触发',
+    });
+    if (s.db.backups.length > 8) s.db.backups.pop();
+    this.pushAlarm('信息', `数据库增量备份 ${id} 执行成功，已同步至异地灾备节点`);
+    this.emit();
+  }
+
+  // ---------- 大模型决策模块 ----------
+  llmAsk(question: string) {
+    const s = this.state;
+    s.llm.msgs.push({ role: 'user', text: question });
+    s.llm.status = '推理中';
+    s.llm.calls++;
+
+    const answer = this.composeAnswer(question);
+    // 模拟流式输出：90ms 步进追加（emit 递增版本号驱动 React 重渲）
+    const msg: LlmMsg = { role: 'assistant', text: '', streaming: true, refs: answer.refs, actions: answer.actions };
+    s.llm.msgs.push(msg);
+    this.emit();
+    let i = 0;
+    const timer = setInterval(() => {
+      i += 4 + Math.floor(this.rng() * 5);
+      const done = i >= answer.text.length;
+      msg.text = done ? answer.text : answer.text.slice(0, i);
+      if (done) {
+        msg.streaming = false;
+        s.llm.status = '在线';
+        s.llm.tokens += answer.text.length * 2;
+        clearInterval(timer);
+      }
+      this.emit();
+    }, 90);
+  }
+
+  private composeAnswer(q: string): { text: string; refs: { label: string; value: string }[]; actions?: LlmMsg['actions'] } {
+    const s = this.state;
+    const refs = [
+      { label: '库水位', value: `${s.level.toFixed(2)} m` },
+      { label: '入库流量', value: `${Math.round(s.inflow)} m³/s` },
+      { label: '24h雨量', value: `${s.rain24h.toFixed(1)} mm` },
+      { label: '全厂出力', value: `${s.power} MW` },
+    ];
+    const wet = s.weatherDaily.filter((d) => d.rain >= 10).slice(0, 3);
+    const wetText = wet.length
+      ? wet.map((d) => `${d.date}（${d.phenDay}，${d.rain}mm）`).join('、')
+      : '无明显强降雨过程';
+    const needSpill = Math.max(0, Math.round(s.inflow - s.genFlow));
+    // 关键词按优先级排列：防汛 > 报告 > 闸位 > 发电 > 风险 > 通用气象
+    const kws = [
+      { k: ['防汛', '洪水', '洪峰', '预泄', '拦蓄'], a: 'genReport' as const, t: `【防汛预泄方案】${wetText ? `中期主要降雨过程：${wetText}。` : ''}建议采取「汛前预泄、汛中拦洪、汛后回补」策略：① 预泄——在强降雨落地前 24h，将库水位由 ${s.level.toFixed(2)}m 预降至 ${(CONST.NORMAL - 0.6).toFixed(1)}m 左右，预留防洪库容约 ${Math.round((s.level - (CONST.NORMAL - 0.6)) * CONST.SURFACE / 1e4)}万m³；② 拦蓄——洪峰期间控制下泄不超过入库，削峰错峰，保障下游最小放水 ${CONST.MIN_RELEASE} m³/s；③ 回补——洪峰过境后 24h 内恢复正常蓄水位 ${CONST.NORMAL}m，兼顾发电效益。全程按「${MODE_LABEL[s.mode]}」工况滚动修正，降雨预报每日≥2次更新后自动重算。` },
+      { k: ['雨', '天气', '降雨', '气象', '预报'], a: 'navWeather' as const, t: `【防汛气象研判】未来45天流域天气以${s.weatherDaily[0].phenDay}开场，中期主要降雨过程：${wetText}。未来24小时累计雨量 ${s.rain24h.toFixed(1)}mm，第7天前后有一轮 ${s.weatherDaily[7]?.rain ?? 0}mm 的较强降雨，建议提前 24h 预泄腾出库容。中长期（15天以外）预报可信度为低，仅作趋势参考，请结合滚动更新的网格化预报动态修正。` },
+      { k: ['水位', '库容', '蓄水'], a: 'navDispatch' as const, t: `【库水位分析】当前坝前水位 ${s.level.toFixed(2)}m，距正常蓄水位 ${CONST.NORMAL}m 尚有 ${(CONST.NORMAL - s.level).toFixed(2)}m；按未来24h平均入库 ${this.avg24()} m³/s、发电引用 ${Math.round(s.genFlow)} m³/s 测算，24h 后水位预计 ${this.projectLevels()[24]?.level.toFixed(2)}m，处于安全运行区间。若第7天强降雨落地，建议将水位预降至 ${(CONST.NORMAL - 0.6).toFixed(1)}m 左右迎接洪峰。` },
+      { k: ['闸', '泄洪', '开度'], a: 'applyRecommendation' as const, t: `【泄洪闸操作研判】当前工况「${MODE_LABEL[s.mode]}」，为维持出入库平衡需泄流 ${needSpill} m³/s。推荐开度：1号 ${s.gates[0].recommended}m / 2号 ${s.gates[1].recommended}m / 3号 ${s.gates[2].recommended}m，过流能力合计 ${s.gates.reduce((a, g) => a + Math.round(gateFlow(g, g.recommended, s.level)), 0)} m³/s。请按 0.2m/次 分步启闭、每步稳定3分钟，开启顺序 2号→3号→1号；开度 <${CONST.VIB_ZONE}m 处于振动区，避免长时间小开度运行。` },
+      { k: ['发电', '调度', '机组', '优化'], a: 'navDispatch' as const, t: `【发电优化建议】当前全厂出力 ${s.power}MW（${s.units.filter((u) => u.on).length} 台运行）。未来24h晚峰 18-22 时建议满发保供，预计日内发电量约 ${s.dispatchDaily[0]?.energy ?? '—'}万kWh，水能利用率 ${(92 + this.rng() * 5).toFixed(1)}%。第7天降雨径流到来前可适当压低发电流量预腾库容，洪峰过境后 24h 内恢复满发，实现「汛前预泄、汛中拦洪、汛后回补」的梯级优化。` },
+      { k: ['报告', '总结', '汇报', '决策报告'], a: 'genReport' as const, t: `【调度决策报告要点】一、水情：库水位 ${s.level.toFixed(2)}m 运行平稳，出入库基本平衡；二、气象：未来24h雨量 ${s.rain24h.toFixed(1)}mm，第7天有 ${s.weatherDaily[7]?.rain ?? 0}mm 强降雨过程；三、建议：维持「${MODE_LABEL[s.mode]}」工况，目标泄流 ${needSpill} m³/s，提前预泄至 ${(CONST.NORMAL - 0.6).toFixed(1)}m 迎接洪峰，确保下游最小放水 ${CONST.MIN_RELEASE} m³/s。以上要点已同步生成完整决策报告，可在右侧「决策报告」栏查看与导出。` },
+      { k: ['风险', '告警', '异常', '安全'], t: `【风险扫描】当前无越限告警。需关注：① ${Object.keys(s.sensorFault).length} 支传感器离线（含 FL-UP-01 入库断面流量），建议 24h 内消缺；② 第7天强降雨可能使入库流量短时超过 ${Math.round(this.avg24() * 1.4)} m³/s，泄洪设施须保持可用；③ 数据库磁盘占用 ${s.db.diskPct}%，灾备同步正常。总体风险等级：低（蓝色）。` },
+    ];
+    const ACTION_LABEL: Record<string, string> = {
+      applyRecommendation: '执行闸位建议',
+      genReport: '生成完整决策报告',
+      navWeather: '查看45天预报',
+      navDispatch: '查看调度推演',
+    };
+    for (const item of kws) {
+      if (item.k.some((k) => q.includes(k))) {
+        return {
+          text: item.t,
+          refs,
+          actions: item.a ? [{ label: ACTION_LABEL[item.a], run: item.a }] : undefined,
+        };
+      }
+    }
+    return {
+      text: `已收到您的问题。综合实时水情（库水位 ${s.level.toFixed(2)}m、入库 ${Math.round(s.inflow)} m³/s）、气象预报（24h雨量 ${s.rain24h.toFixed(1)}mm）与调度推演结果：当前系统运行平稳，出入库基本平衡，无需紧急处置。您可以从防汛调度、发电优化、气象形势、设备风险等角度继续提问，或点击上方快捷场景卡让我做专项分析。`,
+      refs,
+    };
+  }
+
+  llmQuick(scene: string) {
+    const map: Record<string, string> = {
+      flood: '未来一周有强降雨，请给我一套防汛预泄调度方案',
+      power: '请分析未来24小时发电优化空间并给出机组组合建议',
+      gate: '当前工况下泄洪闸开度如何调整？请给出操作步骤',
+      report: '请生成本班次水情调度决策报告',
+    };
+    this.llmAsk(map[scene] ?? scene);
+    if (scene === 'report') {
+      // 报告在流式回答后补挂
+      setTimeout(() => this.genLlmReport(), 2600);
+    }
+  }
+
+  genLlmReport() {
+    const s = this.state;
+    const needSpill = Math.max(0, Math.round(s.inflow - s.genFlow));
+    const wet7 = s.weatherDaily[7];
+    const content = [
+      `一、当前水情：坝前库水位 ${s.level.toFixed(2)}m（正常 ${CONST.NORMAL}m / 死水位 ${CONST.DEAD}m），入库 ${Math.round(s.inflow)} m³/s、出库 ${Math.round(s.outflow)} m³/s、发电引用 ${Math.round(s.genFlow)} m³/s、全厂出力 ${s.power}MW，出入库总体平衡。`,
+      `二、气象与来水：未来24h累计雨量 ${s.rain24h.toFixed(1)}mm；中期第7天前后有 ${wet7?.rain ?? 0}mm（${wet7?.phenDay ?? ''}）强降雨过程，预计未来24h平均入库 ${this.avg24()} m³/s，10天趋势${s.forecast10d[9].q > s.forecast10d[0].q ? '上涨' : '回落'}。`,
+      `三、闸门操作建议：维持「${MODE_LABEL[s.mode]}」工况，目标泄流 ${needSpill} m³/s，推荐开度 1号 ${s.gates[0].recommended}m / 2号 ${s.gates[1].recommended}m / 3号 ${s.gates[2].recommended}m；按 0.2m/次 分步平稳启闭，避开 <${CONST.VIB_ZONE}m 小开度振动区。`,
+      `四、风险提示：${Object.keys(s.sensorFault).length} 支传感器离线待消缺；强降雨前建议预泄水位至 ${(CONST.NORMAL - 0.6).toFixed(1)}m 预留防洪库容；下游最小放水流量 ≥${CONST.MIN_RELEASE} m³/s 必须保障。`,
+      `五、结论：本班次水情平稳、风险可控，建议按上述方案执行并滚动跟踪 45 天中期预报，降雨落地前 24h 复测调整。`,
+    ];
+    s.llm.reports.unshift({
+      id: `RPT-${fmtDate(s.now).replace(/-/g, '')}-${String(s.llm.reports.length + 1).padStart(3, '0')}`,
+      title: `${fmtDate(s.now)} 水情调度决策报告（大模型生成）`,
+      at: `${fmtDate(s.now)} ${fmtHM(s.now)}`,
+      scene: '班次例行',
+      content,
+    });
+    if (s.llm.reports.length > 6) s.llm.reports.pop();
+    this.pushAlarm('信息', 'LD-HydroLLM 已生成水情调度决策报告，可在「大模型决策」模块查看导出');
+    this.logDecision('大模型生成水情调度决策报告（班次例行），已推送值班长审阅。');
+    this.emit();
+  }
+
   private logDecision(text: string) {
     const s = this.state;
     s.decisions.unshift({ at: `${fmtDate(s.now)} ${fmtHM(s.now)}`, mode: MODE_LABEL[s.mode], text });
@@ -706,6 +1058,7 @@ class Engine {
     };
   }
   private emit() {
+    this.version++;
     this.listeners.forEach((fn) => fn());
   }
 }
