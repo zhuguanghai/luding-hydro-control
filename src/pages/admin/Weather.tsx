@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
-  Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Area, Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { useSimState } from '../../hooks/useSim';
 import { fmtHM, fmtDate } from '../../engine/sim';
@@ -14,30 +14,157 @@ const tipStyle = {
 
 type Range = 12 | 24 | 36 | 72;
 
+/* 墨迹风格天气现象图标（纯文字符号 + 颜色映射） */
+export function PhenIcon({ phen, size = 20 }: { phen: string; size?: number }) {
+  const conf: Record<string, { icon: string; color: string }> = {
+    晴: { icon: '☀', color: '#fbbf24' },
+    多云: { icon: '⛅', color: '#9fc5e8' },
+    阴: { icon: '☁', color: '#8b9bb8' },
+    阵雨: { icon: '🌦', color: '#67e8f9' },
+    小雨: { icon: '🌧', color: '#22d3ee' },
+    中雨: { icon: '🌧', color: '#38bdf8' },
+    大雨: { icon: '⛈', color: '#818cf8' },
+    '中到大雨': { icon: '⛈', color: '#818cf8' },
+  };
+  const c = conf[phen] ?? conf['多云'];
+  return (
+    <span className="inline-flex items-center justify-center" style={{ fontSize: size, lineHeight: 1, filter: `drop-shadow(0 0 6px ${c.color}66)` }} title={phen}>
+      {c.icon}
+    </span>
+  );
+}
+
+function popColor(pop: number) {
+  if (pop >= 80) return 'var(--red)';
+  if (pop >= 60) return 'var(--amber)';
+  if (pop >= 40) return 'var(--cyan)';
+  return 'var(--ink-faint)';
+}
+
 export default function Weather() {
   const s = useSimState();
   const [range, setRange] = useState<Range>(24);
+  const [listRange, setListRange] = useState<15 | 45>(15);
 
   const detail = useMemo(() => {
-    // 逐3h 抽稀明细
     return s.weatherHourly.filter((_, i) => i % 3 === 0).slice(0, range / 3);
   }, [s.weatherHourly, range]);
+
+  const d0 = s.weatherDaily[0];
+  const wetDays45 = s.weatherDaily.filter((d) => d.rain >= 10);
+  const rain45 = s.weatherDaily.reduce((a, b) => a + b.rain, 0);
 
   return (
     <div className="rise-in space-y-4">
       <div>
         <h2 className="text-[18px] font-bold">气象数据模块</h2>
         <p className="mt-1 text-[12px] text-[var(--ink-dim)]">
-          接入流域网格化气象数据（分辨率 9×9km）· 实况每120min采集 · 预报每日≥2次 · 外网→安全II区穿透通道（电力二次安防合规）
+          接入流域网格化气象数据（分辨率 9×9km）· 实况每120min采集 · 预报每日≥2次 · <span className="text-[var(--cyan)]">45天中长期逐日预报（墨迹天气同源·全国智能网格预报）</span> · 外网→安全II区穿透通道（电力二次安防合规）
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatCard label="未来24h累计雨量" v={`${s.rain24h.toFixed(1)} mm`} color="var(--cyan)" />
-        <StatCard label="当前气温" v={`${s.temp.toFixed(1)} ℃`} color="var(--ink)" />
-        <StatCard label="相对湿度" v={`${s.humidity} %`} color="var(--ink)" />
-        <StatCard label="风速" v={`${s.wind.toFixed(1)} m/s`} color="var(--ink)" />
-      </div>
+      {/* 今日天气 banner（墨迹风格） */}
+      {d0 && (
+        <Panel className="relative overflow-hidden !p-0">
+          <div className="pointer-events-none absolute inset-0 opacity-40" style={{ background: 'radial-gradient(600px 180px at 18% 0%, rgba(34,211,238,.14), transparent 65%)' }} />
+          <div className="relative flex flex-wrap items-center gap-x-8 gap-y-4 p-4">
+            <div className="flex items-center gap-4">
+              <PhenIcon phen={d0.phenDay} size={46} />
+              <div>
+                <div className="num text-[34px] font-bold leading-none text-[var(--ink)]">
+                  {s.temp.toFixed(0)}<span className="text-[16px] text-[var(--ink-faint)]">℃</span>
+                </div>
+                <div className="mt-1 text-[12px] text-[var(--ink-dim)]">
+                  {d0.phenDay}转{d0.phenNight} · {d0.tMin}~{d0.tMax}℃
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-[12px] sm:grid-cols-3">
+              <NowItem k="相对湿度" v={`${s.humidity}%`} />
+              <NowItem k="风向风力" v={`${d0.windDir}${d0.windLevel}`} />
+              <NowItem k="空气质量" v={`${d0.aqi} ${d0.aqiText}`} color={d0.aqi <= 50 ? 'var(--mint)' : 'var(--amber)'} />
+              <NowItem k="降水概率" v={`${d0.pop}%`} color={popColor(d0.pop)} />
+              <NowItem k="日出日落" v={`${d0.sunrise} / ${d0.sunset}`} />
+              <NowItem k="风速" v={`${s.wind.toFixed(1)} m/s`} />
+            </div>
+            <div className="ml-auto grid grid-cols-3 gap-3 text-center">
+              <MiniStat label="未来24h雨量" v={`${s.rain24h.toFixed(1)}`} unit="mm" color="var(--cyan)" />
+              <MiniStat label="45天累计降雨" v={rain45.toFixed(0)} unit="mm" color="var(--cyan)" />
+              <MiniStat label="≥10mm雨日" v={String(wetDays45.length)} unit="天" color={wetDays45.length >= 5 ? 'var(--amber)' : 'var(--mint)'} />
+            </div>
+          </div>
+        </Panel>
+      )}
+
+      {/* 45天墨迹风格逐日预报 */}
+      <Panel pad={false}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] p-3">
+          <span className="label-caps">未来45天逐日预报（墨迹天气同源 · 全国智能网格预报）</span>
+          <div className="flex items-center gap-2">
+            <span className="flex items-center gap-1.5 text-[10px] text-[var(--ink-faint)]">
+              <i className="inline-block h-2 w-2 rounded-full" style={{ background: 'var(--mint)' }} /> 7天内可信度高
+              <i className="ml-2 inline-block h-2 w-2 rounded-full" style={{ background: 'var(--amber)' }} /> 8-15天中
+              <i className="ml-2 inline-block h-2 w-2 rounded-full" style={{ background: 'var(--ink-faint)' }} /> 15天外趋势参考
+            </span>
+            <div className="flex gap-1">
+              {([15, 45] as const).map((r) => (
+                <button
+                  key={r}
+                  onClick={() => setListRange(r)}
+                  className={`rounded px-2.5 py-1 text-[11px] ${listRange === r ? 'bg-[rgba(34,211,238,.12)] text-[var(--cyan)]' : 'text-[var(--ink-faint)]'}`}
+                >
+                  {r}天
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        {/* 温度趋势 */}
+        <div className="border-b border-[#141d33] px-2 pt-3">
+          <div className="h-[110px]">
+            <ResponsiveContainer>
+              <ComposedChart data={s.weatherDaily.slice(0, listRange)} margin={{ top: 4, right: 10, bottom: 0, left: -22 }}>
+                <XAxis dataKey="date" tick={{ fontSize: 9, fill: '#4d5b76', fontFamily: 'JetBrains Mono' }} tickLine={false} axisLine={false} interval={listRange === 45 ? 4 : 1} />
+                <YAxis domain={['dataMin - 3', 'dataMax + 3']} tick={{ fontSize: 9, fill: '#4d5b76', fontFamily: 'JetBrains Mono' }} tickLine={false} axisLine={false} />
+                <Tooltip {...tipStyle} />
+                <Area type="monotone" dataKey={(d) => [d.tMin, d.tMax]} name="气温区间" stroke="none" fill="#fbbf24" fillOpacity={0.1} isAnimationActive={false} />
+                <Line type="monotone" dataKey="tMax" name="最高温(℃)" stroke="#f87171" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                <Line type="monotone" dataKey="tMin" name="最低温(℃)" stroke="#38bdf8" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+        {/* 逐日卡片横滚 */}
+        <div className="overflow-x-auto">
+          <div className="flex min-w-max">
+            {s.weatherDaily.slice(0, listRange).map((d, i) => (
+              <div
+                key={d.date + i}
+                className={`w-[86px] shrink-0 border-r border-[#141d33] px-2 py-2.5 text-center ${d.rain >= 10 ? 'bg-[rgba(34,211,238,.06)]' : ''}`}
+              >
+                <div className="num text-[10px] text-[var(--ink-faint)]">{i === 0 ? '今天' : i === 1 ? '明天' : d.date}</div>
+                <div className="my-1 flex justify-center"><PhenIcon phen={d.phenDay} size={22} /></div>
+                <div className="text-[11px] text-[var(--ink)]">{d.phenDay}</div>
+                <div className="num mt-1 text-[11px]"><span className="text-[#f87171]">{d.tMax}°</span><span className="mx-0.5 text-[var(--ink-faint)]">/</span><span className="text-[#38bdf8]">{d.tMin}°</span></div>
+                <div className="num mt-1 text-[10px]" style={{ color: popColor(d.pop) }}>💧{d.pop}%</div>
+                <div className="num text-[10px] text-[var(--ink-faint)]">{d.rain > 0 ? `${d.rain}mm` : '—'}</div>
+                <div className="mt-1 text-[9px] text-[var(--ink-faint)]">{d.windDir}{d.windLevel}</div>
+                <div className="mt-1">
+                  <span
+                    className="inline-block rounded-sm px-1 py-px text-[9px]"
+                    style={{
+                      color: d.confidence === '高' ? 'var(--mint)' : d.confidence === '中' ? 'var(--amber)' : 'var(--ink-faint)',
+                      background: d.confidence === '高' ? 'rgba(52,211,153,.1)' : d.confidence === '中' ? 'rgba(251,191,36,.1)' : 'rgba(125,140,168,.1)',
+                    }}
+                  >
+                    {d.confidence === '高' ? '可信度高' : d.confidence === '中' ? '可信度中' : '趋势参考'}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Panel>
 
       <Panel>
         <SectionTitle right={<span className="num text-[10px] text-[var(--ink-faint)]">前90h逐时 / 90-144h逐3h / 144-240h逐6h</span>}>
@@ -60,7 +187,7 @@ export default function Weather() {
       </Panel>
 
       <Panel>
-        <SectionTitle>40天长期逐日预报（日最高/最低温度 · 降雨量 · 总云量 · 风速）</SectionTitle>
+        <SectionTitle>45天降雨-气温耦合过程线（径流预报输入）</SectionTitle>
         <div className="h-[210px]">
           <ResponsiveContainer>
             <ComposedChart data={s.weatherDaily} margin={{ top: 6, right: 4, bottom: 0, left: -16 }}>
@@ -74,6 +201,43 @@ export default function Weather() {
               <Line yAxisId="t" type="monotone" dataKey="tMin" name="最低温(℃)" stroke="#34d399" strokeWidth={1.4} dot={false} isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
+        </div>
+      </Panel>
+
+      {/* 45天明细表 */}
+      <Panel pad={false}>
+        <div className="border-b border-[var(--line)] p-3">
+          <span className="label-caps">45天逐日预报明细（含 AQI / 湿度 / 日出日落）</span>
+        </div>
+        <div className="max-h-[320px] overflow-auto">
+          <table className="w-full min-w-[1080px]">
+            <thead className="sticky top-0 bg-[var(--panel)]">
+              <tr>
+                <Th>日期</Th><Th>天气现象</Th><Th>气温(℃)</Th><Th>降水概率</Th><Th>降雨量(mm)</Th><Th>风向风力</Th><Th>AQI</Th><Th>湿度(%)</Th><Th>日出/日落</Th><Th>可信度</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.weatherDaily.map((d, i) => (
+                <tr key={d.date + i} className={d.rain >= 10 ? 'bg-[rgba(34,211,238,.05)]' : ''}>
+                  <Td>{i === 0 ? '今天' : i === 1 ? '明天' : d.date}</Td>
+                  <Td mono={false}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <PhenIcon phen={d.phenDay} size={15} />
+                      {d.phenDay}转{d.phenNight}
+                    </span>
+                  </Td>
+                  <Td><span className="text-[#f87171]">{d.tMax}</span> / <span className="text-[#38bdf8]">{d.tMin}</span></Td>
+                  <Td><span style={{ color: popColor(d.pop) }}>{d.pop}%</span></Td>
+                  <Td className={d.rain >= 10 ? 'text-[var(--cyan)]' : ''}>{d.rain > 0 ? d.rain : '—'}</Td>
+                  <Td mono={false}>{d.windDir}{d.windLevel}</Td>
+                  <Td mono={false}><span style={{ color: d.aqi <= 50 ? 'var(--mint)' : d.aqi <= 100 ? 'var(--amber)' : 'var(--red)' }}>{d.aqi} {d.aqiText}</span></Td>
+                  <Td>{d.humidity}</Td>
+                  <Td>{d.sunrise} / {d.sunset}</Td>
+                  <Td mono={false}><span style={{ color: d.confidence === '高' ? 'var(--mint)' : d.confidence === '中' ? 'var(--amber)' : 'var(--ink-faint)' }}>{d.confidence}</span></Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </Panel>
 
@@ -117,17 +281,28 @@ export default function Weather() {
       </Panel>
 
       <p className="text-[11px] leading-relaxed text-[var(--ink-faint)]">
-        数据时效性存储：预报数据随时间推进自动更新覆盖；历史实况数据长期入库，支持按时间/区域查询与导出。
+        数据时效性存储：预报数据随时间推进自动更新覆盖；历史实况数据长期入库，支持按时间/区域查询与导出。45天中长期预报来源于全国智能网格预报（墨迹天气同源服务），8-15天预报每日滚动修正，15天以外为气候趋势参考，不作为调度决策直接依据。
       </p>
     </div>
   );
 }
 
-function StatCard({ label, v, color }: { label: string; v: string; color: string }) {
+function NowItem({ k, v, color }: { k: string; v: string; color?: string }) {
   return (
-    <Panel className="!p-3.5">
-      <div className="label-caps mb-1">{label}</div>
-      <div className="num text-[22px] font-bold" style={{ color }}>{v}</div>
-    </Panel>
+    <div className="flex items-baseline gap-2">
+      <span className="text-[var(--ink-faint)]">{k}</span>
+      <span className="num text-[var(--ink)]" style={color ? { color } : undefined}>{v}</span>
+    </div>
+  );
+}
+
+function MiniStat({ label, v, unit, color }: { label: string; v: string; unit: string; color: string }) {
+  return (
+    <div className="rounded border border-[#141d33] bg-[rgba(5,8,16,.4)] px-3 py-2">
+      <div className="label-caps mb-1 !text-[9px]">{label}</div>
+      <div className="num text-[17px] font-bold" style={{ color }}>
+        {v}<span className="ml-0.5 text-[10px] font-normal text-[var(--ink-faint)]">{unit}</span>
+      </div>
+    </div>
   );
 }
