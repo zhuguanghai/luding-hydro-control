@@ -67,6 +67,12 @@ export default function Screen() {
               <span>湿度 <b className="num text-[var(--ink)]">{s.humidity}%</b></span>
               <span>风速 <b className="num text-[var(--ink)]">{s.wind.toFixed(1)}m/s</b></span>
             </div>
+            <div className="hidden items-center gap-2 border-l border-[var(--line)] pl-4 xl:flex">
+              <Pill color="var(--mint)" pulse>数据库 {s.db.diskPct.toFixed(0)}%</Pill>
+              <button onClick={() => nav('/admin/ai')} className="rounded border border-[rgba(34,211,238,.4)] bg-[rgba(34,211,238,.08)] px-2.5 py-1.5 text-[12px] text-[var(--cyan)] transition-colors hover:bg-[rgba(34,211,238,.18)]">
+                ✦ 大模型决策
+              </button>
+            </div>
             <div className="flex items-center gap-2 border-l border-[var(--line)] pl-4">
               <button onClick={() => nav('/admin/gates')} className="rounded border border-[var(--line)] px-2.5 py-1.5 text-[12px] text-[var(--ink-dim)] transition-colors hover:border-[var(--cyan)] hover:text-[var(--cyan)]">
                 管理后台

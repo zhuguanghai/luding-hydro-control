@@ -2,15 +2,18 @@ import { useSyncExternalStore } from 'react';
 import { engine, type SimState } from '../engine/sim';
 
 export function useSim<T>(selector: (s: SimState) => T): T {
-  return useSyncExternalStore(
+  // 快照用单调递增版本号（每次 emit 变化），渲染期间再从可变 store 读取派生值
+  useSyncExternalStore(
     (cb) => engine.subscribe(cb),
-    () => selector(engine.state),
+    () => engine.version,
   );
+  return selector(engine.state);
 }
 
 export function useSimState(): SimState {
-  return useSyncExternalStore(
+  useSyncExternalStore(
     (cb) => engine.subscribe(cb),
-    () => engine.state,
+    () => engine.version,
   );
+  return engine.state;
 }

@@ -9,6 +9,8 @@ import Gates from './pages/admin/Gates';
 import Weather from './pages/admin/Weather';
 import Inflow from './pages/admin/Inflow';
 import Dispatch from './pages/admin/Dispatch';
+import Database from './pages/admin/Database';
+import AiDecision from './pages/admin/AiDecision';
 import Manage from './pages/admin/Manage';
 import type { ReactNode } from 'react';
 
@@ -51,6 +53,8 @@ export default function App() {
         <Route path="weather" element={<Weather />} />
         <Route path="inflow" element={<Inflow />} />
         <Route path="dispatch" element={<Dispatch />} />
+        <Route path="database" element={<Database />} />
+        <Route path="ai" element={<AiDecision />} />
         <Route
           path="manage"
           element={

@@ -8,10 +8,12 @@ import { Toaster } from 'sonner';
 const NAV = [
   { to: '/admin/sensors', no: '2.1', name: '传感器数据采集', desc: '实时采集·解析·监视' },
   { to: '/admin/gates', no: '2.2', name: '泄洪闸位优化', desc: 'AI开度分析建议' },
-  { to: '/admin/weather', no: '2.3', name: '气象数据', desc: '实况·240h·40天预报' },
+  { to: '/admin/weather', no: '2.3', name: '气象数据', desc: '实况·240h·45天预报' },
   { to: '/admin/inflow', no: '2.4', name: '来水预测', desc: '10天逐日·24h逐时' },
   { to: '/admin/dispatch', no: '2.5', name: '发电优化调度', desc: '机组组合·多约束' },
-  { to: '/admin/manage', no: '2.6', name: '后台管理', desc: '用户·数据·日志·接口', adminOnly: true },
+  { to: '/admin/database', no: '2.6', name: '数据库管理', desc: '时序库·表目录·备份' },
+  { to: '/admin/ai', no: '2.7', name: '大模型决策', desc: '问策对话·决策报告' },
+  { to: '/admin/manage', no: '2.8', name: '后台管理', desc: '用户·数据·日志·接口', adminOnly: true },
 ];
 
 export default function AdminLayout() {
