@@ -124,11 +124,11 @@ export default function Screen() {
               <FlowStat label="发电流量" v={s.genFlow} color="var(--mint)" />
               <div>
                 <div className="label-caps mb-1">全厂出力</div>
-                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.power}<span className="ml-1 text-[11px] font-normal text-[var(--ink-faint)]">MW</span></div>
+                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.power}<span className="ml-1 text-[11px] text-[var(--ink-faint)]">MW</span></div>
               </div>
               <div>
                 <div className="label-caps mb-1">下游尾水位</div>
-                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.tailLevel.toFixed(2)}<span className="ml-1 text-[11px] font-normal text-[var(--ink-faint)]">m</span></div>
+                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.tailLevel.toFixed(2)}<span className="ml-1 text-[11px] text-[var(--ink-faint)]">m</span></div>
               </div>
             </div>
           </Panel>
