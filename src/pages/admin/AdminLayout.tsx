@@ -28,7 +28,7 @@ export default function AdminLayout() {
       <aside className="sticky top-0 flex h-screen w-[232px] shrink-0 flex-col border-r border-[var(--line)] bg-[rgba(8,12,22,.9)]">
         <div className="border-b border-[var(--line)] px-4 py-4">
           <div className="flex items-center gap-2.5">
-            <img src="/logo-hd-mark.png" alt="中国华电" className="h-8 w-auto" />
+            <img src="./logo-hd-mark.png" alt="中国华电" className="h-8 w-auto" />
             <div>
               <div className="text-[13px] font-bold">泸定水情控制系统</div>
               <div className="label-caps mt-0.5">中国华电 · 管理后台 v3.0</div>

@@ -62,7 +62,7 @@ export default function Login() {
           {/* 头部 */}
           <div className="mb-8 text-center">
             <div className="mx-auto mb-4 flex h-20 items-center justify-center">
-              <img src="/logo-hd.png" alt="中国华电 CHD" className="h-full w-auto" style={{ filter: 'drop-shadow(0 0 10px rgba(34,211,238,.25))' }} />
+              <img src="./logo-hd.png" alt="中国华电 CHD" className="h-full w-auto" style={{ filter: 'drop-shadow(0 0 10px rgba(34,211,238,.25))' }} />
             </div>
             <h1 className="text-[22px] font-bold tracking-wide text-[var(--ink)]">泸定水电站</h1>
             <p className="mt-1 text-[13px] text-[var(--ink-dim)]">智慧化上下游水情控制系统</p>

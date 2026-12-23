@@ -48,7 +48,7 @@ export default function Screen() {
       <header className="sticky top-0 z-20 border-b border-[var(--line)] bg-[rgba(5,8,16,.85)] backdrop-blur-md">
         <div className="flex items-center gap-4 px-4 py-2.5">
           <div className="flex items-center gap-3">
-            <img src="/logo-hd-mark.png" alt="中国华电" className="h-9 w-auto" style={{ filter: 'drop-shadow(0 0 6px rgba(34,211,238,.25))' }} />
+            <img src="./logo-hd-mark.png" alt="中国华电" className="h-9 w-auto" style={{ filter: 'drop-shadow(0 0 6px rgba(34,211,238,.25))' }} />
             <div>
               <h1 className="text-[15px] font-bold tracking-wide">泸定水电站智慧化上下游水情控制系统</h1>
               <p className="text-[10.5px] text-[var(--ink-faint)]">
@@ -124,11 +124,11 @@ export default function Screen() {
               <FlowStat label="发电流量" v={s.genFlow} color="var(--mint)" />
               <div>
                 <div className="label-caps mb-1">全厂出力</div>
-                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.power}<span className="ml-1 text-[11px] text-[var(--ink-faint)]">MW</span></div>
+                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.power}<span className="ml-1 text-[11px] font-normal text-[var(--ink-faint)]">MW</span></div>
               </div>
               <div>
                 <div className="label-caps mb-1">下游尾水位</div>
-                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.tailLevel.toFixed(2)}<span className="ml-1 text-[11px] text-[var(--ink-faint)]">m</span></div>
+                <div className="num text-[22px] font-semibold text-[var(--ink)]">{s.tailLevel.toFixed(2)}<span className="ml-1 text-[11px] font-normal text-[var(--ink-faint)]">m</span></div>
               </div>
             </div>
           </Panel>
