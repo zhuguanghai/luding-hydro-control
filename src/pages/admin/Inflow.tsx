@@ -103,7 +103,7 @@ export default function Inflow() {
           <SectionTitle>未来10天逐日入库流量预测（叠加日降雨）</SectionTitle>
           <div className="h-[230px]">
             <ResponsiveContainer>
-              <ComposedChart data={s.forecast10d} margin={{ top: 6, right: 8, bottom: 0, left: -12 }}>
+              <ComposedChart data={s.forecast10d} margin={{ top: 6, right: 4, bottom: 0, left: -12 }}>
                 <CartesianGrid stroke="#141d33" vertical={false} />
                 <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#4d5b76', fontFamily: 'JetBrains Mono' }} tickLine={false} axisLine={{ stroke: '#1a2540' }} />
                 <YAxis yAxisId="q" tick={{ fontSize: 10, fill: '#4d5b76', fontFamily: 'JetBrains Mono' }} tickLine={false} axisLine={false} />
