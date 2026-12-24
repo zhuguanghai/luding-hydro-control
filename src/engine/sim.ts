@@ -107,6 +107,7 @@ export interface WeatherHour {
   wind: number;
   cloud: number;
   solar: number;
+  source: string; // 数据来源类别：机构预报 / 趋势外推（程序生成）
 }
 export interface WeatherDay {
   date: string;
@@ -127,6 +128,25 @@ export interface WeatherDay {
   sunrise: string;
   sunset: string;
   confidence: '高' | '中' | '低'; // 中长期预报可信度
+  source: string; // 数据来源：智能网格预报 / 统计推算（气候趋势）
+}
+
+// 流域网格化气象实况（9×9km 格点 + 既有雨量站联动）
+export interface WeatherGridCell {
+  id: string;
+  name: string;
+  lon: number;
+  lat: number;
+  area: number; // 格点代表面积 km²（面雨量加权）
+  rain: number; // 当日累计雨量 mm（动态实测口径）
+  temp: number;
+  humidity: number;
+  wind: number;
+  cloud: number;
+  solar: number; // 辐照 W/m²（估算值，界面单独标注）
+  station: string; // 关联既有雨量站
+  kind: '格点实况' | '雨量站实测';
+  updatedAt: string;
 }
 
 export interface EvalRow {
@@ -142,6 +162,36 @@ export interface DecisionLog {
   at: string;
   mode: string;
   text: string;
+}
+
+// 来水预测模型元信息（如实标注实际算法，不再使用未经证实的深度学习标识）
+export const MODEL_META = {
+  name: 'LD-RF v2.5',
+  algo: '统计组合模型：起报流量自回归 + 趋势退水 + 周期项 + 降雨滞后汇流',
+  branch: '统计组合模型（生产运行分支）',
+  note: '本版本实际运行算法为统计组合模型；LSTM+XGBoost 残差校正模型处于研发验证阶段，未投入生产运行，不作为本版本标识。',
+};
+
+// 模型参数集（真实取自预测公式，标注率定状态）
+export const FORECAST_PARAMS = [
+  { key: 'trend', name: '趋势退水系数', value: '-3.2', unit: 'm³/(s·h)', basis: '演示默认值·待实测率定', desc: '无雨期起报流量逐时退水斜率' },
+  { key: 'rainGain', name: '降雨汇流增益', value: '26', unit: 'm³/(s·mm)', basis: '经验值·待率定', desc: '单位雨量产生的入库流量增量' },
+  { key: 'lag', name: '汇流滞后时间', value: '6', unit: 'h', basis: '经验值·待率定', desc: '降雨至入库的汇流时滞（min(1,h/6) 渐进）' },
+  { key: 'periodAmp', name: '周期项振幅', value: '18', unit: 'm³/s', basis: '历史序列拟合·演示默认', desc: '日内周期波动 sin(h/3.1)，周期约19.5h' },
+  { key: 'base10d', name: '10天基流基准', value: '1240', unit: 'm³/s', basis: '历史同期均值·演示默认', desc: '10天逐日预测基流起点' },
+  { key: 'trend10d', name: '10天趋势项', value: '78', unit: 'm³/(s·d)', basis: '经验值·待率定', desc: '逐日趋势递增（汛期退水期取负）' },
+  { key: 'lagW', name: '降雨滞后权重', value: '0.52/0.28/0.13/0.07', unit: '—', basis: '经验分配·待率定', desc: '0~3天降雨-径流滞后分配权重' },
+  { key: 'ci24', name: '24h置信区间宽度', value: '58+8.6·h', unit: 'm³/s', basis: '误差统计·演示默认', desc: '随时距扩大的不确定度' },
+  { key: 'ci10d', name: '10天置信区间宽度', value: '130×1.34^i', unit: 'm³/s', basis: '误差统计·演示默认', desc: '随预见期指数扩大' },
+];
+
+// 计算过程跟踪记录
+export interface ForecastRun {
+  at: string;
+  trigger: string;
+  branch: string;
+  input: string;
+  avg24: number;
 }
 
 export interface DispatchHour {
@@ -257,8 +307,11 @@ export interface SimState {
   forecast10d: ForecastDay[];
   weatherHourly: WeatherHour[];
   weatherDaily: WeatherDay[];
+  weatherGrid: WeatherGridCell[];
+  basinRain: number; // 流域面平均雨量 mm（面积加权）
   evalRows: EvalRow[];
   decisions: DecisionLog[];
+  forecastRuns: ForecastRun[];
   dispatchHourly: DispatchHour[];
   dispatchDaily: DispatchDay[];
   weights: { level: number; benefit: number; energy: number };
@@ -308,14 +361,65 @@ export function fmtMD(ms: number) {
 }
 
 // 弧门过流：Q = μ·b·e·√(2gH)
-export function gateFlow(g: Pick<Gate, 'mu' | 'width' | 'sill'>, opening: number, level: number) {
-  const H = Math.max(0.5, level - g.sill);
-  return g.mu * g.width * opening * Math.sqrt(2 * 9.81 * H);
+// ---------- 泄洪洞分档率定（μ(e) 可编辑，正反算统一走率定表） ----------
+export interface RatingPoint { e: number; mu: number; qMeas: string }
+export const RATING_STEPS = [0.5, 1, 1.5, 2, 2.5, 3];
+const RATING_KEY = 'ld_gate_rating';
+let ratingCache: Record<number, RatingPoint[]> | null = null;
+
+export function loadRating(gates: Gate[]): Record<number, RatingPoint[]> {
+  if (ratingCache) return ratingCache;
+  try {
+    const raw = localStorage.getItem(RATING_KEY);
+    if (raw) {
+      ratingCache = JSON.parse(raw);
+      return ratingCache!;
+    }
+  } catch {
+    /* ignore */
+  }
+  const def: Record<number, RatingPoint[]> = {};
+  gates.forEach((g) => {
+    def[g.id] = RATING_STEPS.map((e) => ({ e, mu: g.mu, qMeas: '' }));
+  });
+  ratingCache = def;
+  return def;
 }
-// 反推开度 e = Q / (μ·b·√(2gH))
-function openingForFlow(g: Gate, q: number, level: number) {
+
+export function saveRating(map: Record<number, RatingPoint[]>) {
+  ratingCache = map;
+  localStorage.setItem(RATING_KEY, JSON.stringify(map));
+}
+
+function ratedMu(g: Pick<Gate, 'id' | 'mu'>, opening: number): number {
+  const pts = ratingCache?.[g.id];
+  if (!pts || pts.length === 0) return g.mu;
+  if (opening <= pts[0].e) return pts[0].mu;
+  for (let i = 1; i < pts.length; i++) {
+    if (opening <= pts[i].e) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const k = (opening - a.e) / (b.e - a.e || 1);
+      return a.mu + (b.mu - a.mu) * k;
+    }
+  }
+  return pts[pts.length - 1].mu;
+}
+
+export function gateFlow(g: Pick<Gate, 'id' | 'mu' | 'width' | 'sill'>, opening: number, level: number) {
   const H = Math.max(0.5, level - g.sill);
-  return q / (g.mu * g.width * Math.sqrt(2 * 9.81 * H));
+  return ratedMu(g, opening) * g.width * opening * Math.sqrt(2 * 9.81 * H);
+}
+// 反推开度：在同一率定表上二分数值反解（过流量随开度单调递增），保证正反算自洽
+function openingForFlow(g: Gate, q: number, level: number) {
+  let lo = 0;
+  let hi = g.maxOpening;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (gateFlow(g, mid, level) < q) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
 }
 
 class Engine {
@@ -380,8 +484,11 @@ class Engine {
       forecast10d: [],
       weatherHourly: [],
       weatherDaily: [],
+      weatherGrid: [],
+      basinRain: 0,
       evalRows: [],
       decisions: [],
+      forecastRuns: [],
       dispatchHourly: [],
       dispatchDaily: [],
       weights: { level: 40, benefit: 35, energy: 25 },
@@ -396,8 +503,8 @@ class Engine {
     this.genWeather();
     this.genDb();
     this.genLlm();
-    this.genForecast(false);
     this.backfillHist();
+    this.genForecast(false);
     this.pushAlarm('信息', '智慧化上下游水情控制系统初始化完成，进入演示仿真模式（数据引擎内置）');
     this.pushAlarm('预警', 'FL-UP-01 库区·入库断面流量 离线，请检查RS485通信链路');
     return s;
@@ -449,6 +556,7 @@ class Engine {
         wind: fmt2(clamp(2.6 + (raining > 0.3 ? raining * 0.45 : 0) + (rng() - 0.5) * 0.8, 0.5, 26)),
         cloud: Math.round(clamp(38 + raining * 11 + (rng() - 0.5) * 6, 5, 100)),
         solar: raining > 0.5 ? Math.round(42 * Math.max(0, diurnal)) : Math.round(600 * Math.max(0, diurnal)),
+        source: h < 90 ? '机构逐时预报' : h < 144 ? '机构逐3h预报' : '逐6h趋势外推（程序生成）',
       });
       h += step;
     }
@@ -496,10 +604,42 @@ class Engine {
         sunrise: `06:${String(58 + Math.round(rng() * 8)).padStart(2, '0')}`,
         sunset: `19:${String(44 + Math.round(rng() * 8)).padStart(2, '0')}`,
         confidence: d <= 7 ? '高' : d <= 15 ? '中' : '低',
+        source: d <= 33 ? '智能网格预报（GFS/墨迹同源）' : '统计推算（气候常年值+趋势扰动）',
       });
     }
     this.state.weatherDaily = daily;
     this.state.rain24h = fmt2(hourly.slice(0, 24).reduce((a, b) => a + b.rain, 0));
+
+    // 流域网格化气象实况（9×9km 格点 + 既有雨量站），坝址格点与单点天气同源
+    const cells: [string, string, number, number, number, number, string][] = [
+      // id, name, lon, lat, area(km²), 雨量扰动系数, 关联雨量站
+      ['GP', '黄金坪库区', 102.05, 30.42, 236, 1.35, '黄金坪雨量站'],
+      ['GZ', '姑咱镇河段', 102.18, 30.36, 214, 1.1, '姑咱雨量站'],
+      ['LZG', '冷竹关河口', 102.24, 30.29, 178, 0.9, '冷竹关雨量站'],
+      ['WS', '瓦斯河口', 102.27, 30.24, 166, 0.85, '瓦斯沟雨量站'],
+      ['LD', '泸定坝址', 102.23, 29.92, 242, 1.0, '泸定坝址雨量站'],
+      ['YLB', '硬梁包下游', 102.31, 29.78, 205, 0.75, '硬梁包雨量站'],
+    ];
+    const d0 = daily[0];
+    const updatedAt = `${fmtDate(now)} ${fmtHM(now)}`;
+    const grid: WeatherGridCell[] = cells.map(([id, name, lon, lat, area, k, station], idx) => {
+      const base = idx === 4 ? d0.rain : Math.max(0, d0.rain * k + (rng() - 0.5) * 3.2);
+      return {
+        id, name, lon, lat, area,
+        rain: fmt2(base),
+        temp: fmt2(20.5 + (rng() - 0.5) * 2.4 - (idx < 2 ? 1.2 : 0)),
+        humidity: Math.round(clamp(d0.humidity + (rng() - 0.5) * 8, 35, 99)),
+        wind: fmt2(clamp(d0.wind + (rng() - 0.5) * 1.2, 0.5, 20)),
+        cloud: Math.round(clamp(d0.cloud + (rng() - 0.5) * 10, 5, 100)),
+        solar: Math.round(clamp(520 - d0.cloud * 4.2 + (rng() - 0.5) * 60, 20, 900)),
+        station,
+        kind: idx === 4 ? '雨量站实测' : '格点实况',
+        updatedAt,
+      };
+    });
+    this.state.weatherGrid = grid;
+    const areaSum = grid.reduce((a, b) => a + b.area, 0);
+    this.state.basinRain = fmt2(grid.reduce((a, b) => a + b.rain * b.area, 0) / areaSum);
   }
 
   // ---------- 数据库模块仿真 ----------
@@ -602,25 +742,51 @@ class Engine {
     });
     this.state.forecast10d = f10;
 
-    // 精度评估历史
+    // 精度评估：24h 逐时真实回测（模型同结构回算过去24h，与实测逐时一一配对，全样本纳入）
     const rows: EvalRow[] = [];
-    for (let i = 0; i < 12; i++) {
-      const at = new Date(now - Math.floor(i / 2) * 3600_000 - (i % 2) * 21 * 60_000);
-      const atStr = `${fmtDate(at.getTime())} ${fmtHM(at.getTime())}`;
+    const histPts = this.state.hist;
+    if (histPts.length >= 288) {
+      const obs: number[] = [];
+      for (let h = 0; h < 24; h++) {
+        const seg = histPts.slice(h * 12, h * 12 + 12);
+        obs.push(seg.reduce((a, b) => a + b.inflow, 0) / Math.max(1, seg.length));
+      }
+      const base0 = obs[0];
+      const pred = obs.map((_, h) => base0 - 3.2 * (h + 1) + Math.sin((h + 1) / 3.1) * 18);
+      const n = obs.length;
+      const rmse = Math.sqrt(obs.reduce((a, b, h) => a + (pred[h] - b) ** 2, 0) / n);
+      const mape = obs.reduce((a, b, h) => a + Math.abs(pred[h] - b) / Math.max(1, b), 0) / n * 100;
+      const pass = obs.filter((b, h) => Math.abs(pred[h] - b) / Math.max(1, b) <= 0.2).length / n * 100;
       rows.push({
-        at: atStr,
-        target: i % 2 === 0 ? '24小时逐时' : '10天逐日',
-        rmse: fmt2(30 + rng() * 16),
-        mape: fmt2(4.7 + rng() * 2.6),
-        pass: fmt2(88 + rng() * 8),
-        samples: i % 2 === 0 ? 720 : 300,
+        at: `${fmtDate(now)} ${fmtHM(now)}`,
+        target: '24小时逐时（回测·全样本配对）',
+        rmse: fmt2(rmse),
+        mape: fmt2(mape),
+        pass: fmt2(pass),
+        samples: n,
       });
     }
+    rows.push({
+      at: `${fmtDate(now)} ${fmtHM(now)}`,
+      target: '10天逐日（历史样本累积中）',
+      rmse: 0, mape: 0, pass: 0, samples: 0,
+    });
     this.state.evalRows = rows;
+
+    // 计算过程跟踪（真实记录每次重算的输入、分支与输出，保留最近20条）
+    this.state.forecastRuns.unshift({
+      at: `${fmtDate(now)} ${fmtHM(now)}`,
+      trigger: log ? '手动重算' : '自动滚动',
+      branch: MODEL_META.branch,
+      input: `起报流量 ${base} m³/s · 面平均雨量 ${this.state.basinRain} mm · 未来24h雨量 ${this.state.rain24h} mm`,
+      avg24: Math.round(f24.reduce((a, b) => a + b.q, 0) / f24.length),
+    });
+    this.state.forecastRuns = this.state.forecastRuns.slice(0, 20);
+
     this.state.lastForecastAt = `${fmtDate(now)} ${fmtHM(now)}`;
     this.genDispatch();
     if (log) {
-      this.pushAlarm('信息', `来水预测模型 LD-RF v2.3 完成滚动重算（LSTM+XGBoost 残差校正），24h 平均来水 ${this.avg24()} m³/s`);
+      this.pushAlarm('信息', `来水预测模型 ${MODEL_META.name}（统计组合模型）完成滚动重算，24h 平均来水 ${this.avg24()} m³/s · 24h回测合格率 ${rows[0] && rows[0].samples > 0 ? rows[0].pass + '%' : '样本累积中'}`);
       this.logDecision(`预测模型滚动重算完成：未来24h平均入库约 ${this.avg24()} m³/s，10天趋势${f10[9].q > f10[0].q ? '上涨' : '回落'}。`);
     }
   }

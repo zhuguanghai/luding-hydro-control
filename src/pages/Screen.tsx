@@ -4,7 +4,7 @@ import {
   Area, AreaChart, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { engine, CONST, MODE_LABEL, fmtTime, fmtDate, fmtHM } from '../engine/sim';
-import { getSession, logout, canOperate } from '../engine/auth';
+import { getSession, logout, canOperate, audit } from '../engine/auth';
 import { useSimState } from '../hooks/useSim';
 import BasinCanvas from '../components/BasinCanvas';
 import { Led, LevelGauge, Panel, Pill, SectionTitle, Ticker } from '../components/ui';
@@ -74,9 +74,11 @@ export default function Screen() {
               </button>
             </div>
             <div className="flex items-center gap-2 border-l border-[var(--line)] pl-4">
-              <button onClick={() => nav('/admin/gates')} className="rounded border border-[var(--line)] px-2.5 py-1.5 text-[12px] text-[var(--ink-dim)] transition-colors hover:border-[var(--cyan)] hover:text-[var(--cyan)]">
-                管理后台
-              </button>
+              {operable && (
+                <button onClick={() => nav('/admin/gates')} className="rounded border border-[var(--line)] px-2.5 py-1.5 text-[12px] text-[var(--ink-dim)] transition-colors hover:border-[var(--cyan)] hover:text-[var(--cyan)]">
+                  管理后台
+                </button>
+              )}
               <button
                 onClick={() => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())}
                 className="rounded border border-[var(--line)] px-2.5 py-1.5 text-[12px] text-[var(--ink-dim)] transition-colors hover:border-[var(--cyan)] hover:text-[var(--cyan)]"
@@ -251,7 +253,7 @@ export default function Screen() {
               right={
                 operable ? (
                   <button
-                    onClick={() => { engine.applyRecommendation(); toast.success('已执行 AI 闸位建议'); }}
+                    onClick={() => { engine.applyRecommendation(); audit('执行AI闸位建议', '按AI建议分步调整三座泄洪洞弧门开度'); toast.success('已执行 AI 闸位建议'); }}
                     className="rounded bg-[rgba(34,211,238,.12)] px-2.5 py-1 text-[11px] font-medium text-[var(--cyan)] transition-colors hover:bg-[rgba(34,211,238,.22)]"
                   >
                     执行建议
