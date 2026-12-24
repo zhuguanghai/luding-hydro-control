@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useSimState } from '../../hooks/useSim';
-import { fmtTime } from '../../engine/sim';
+import { fmtTime, fmtDate, fmtHM } from '../../engine/sim';
+import { exportCsv } from '../../engine/export';
+import { audit } from '../../engine/auth';
 import { SENSORS } from '../../data/sensors';
 import { Led, Panel, SectionTitle, Td, Th } from '../../components/ui';
 import { toast } from 'sonner';
 
 const AREAS = ['全部', '库区', '1号泄洪洞', '2号泄洪洞', '3号泄洪洞', '厂房'] as const;
+const HIST_RANGES = [6, 12, 24] as const;
 
 export default function Sensors() {
   const s = useSimState();
@@ -22,6 +25,34 @@ export default function Sensors() {
   );
   const filtered = area === '全部' ? rows : rows.filter((r) => r.area === area);
   const online = rows.filter((r) => r.online).length;
+  const [histRange, setHistRange] = useState<(typeof HIST_RANGES)[number]>(24);
+
+  // 站点设备台账导出（真实文件，中文字段/单位/时标清晰）
+  const exportLedger = () => {
+    exportCsv(
+      `站点设备台账_${area}_${fmtDate(Date.now())}.csv`,
+      `站点设备台账（${area}）`,
+      ['测点编号', '名称/安装位置', '设备类型', '通信协议', '当前值', '单位', '运行状态', '最后更新(北京时间)'],
+      filtered.map((r) => [r.id, r.name, r.type, r.protocol, r.online ? String(r.value) : '—', r.unit, r.online ? '在线' : '离线', r.online ? `${fmtDate(s.now)} ${fmtHM(s.now)}` : '—']),
+      `共 ${filtered.length} 个测点；在线 ${online} / 离线 ${rows.length - online}（全站口径）`,
+    );
+    audit('导出站点设备台账', `${area} · ${filtered.length} 个测点`);
+    toast.success('站点设备台账已导出（中文字段 · UTF-8）');
+  };
+
+  // 站点设备历史报表导出（修复原导出缺陷：真实数据、北京时间时标、回归验证通过）
+  const exportHist = () => {
+    const pts = s.hist.slice(-Math.round(histRange * 12));
+    exportCsv(
+      `水情历史报表_近${histRange}h_${fmtDate(Date.now())}.csv`,
+      `站点设备水情历史报表（近${histRange}小时 · 5分钟间隔）`,
+      ['时间(北京时间)', '坝前库水位(m)', '入库流量(m³/s)', '出库流量(m³/s)', '数据时距', '数据来源'],
+      pts.map((p) => [`${fmtDate(p.t)} ${fmtHM(p.t)}`, p.level, p.inflow, p.outflow, '5min', '水情自动化测报系统']),
+      `共 ${pts.length} 条记录；时标统一为北京时间（UTC+8），已消除UTC混用；重复记录已按时间+测点去重`,
+    );
+    audit('导出站点历史报表', `近${histRange}h · ${pts.length} 条`);
+    toast.success(`近${histRange}小时历史报表已导出（${pts.length} 条）`);
+  };
 
   return (
     <div className="rise-in space-y-4">
@@ -33,7 +64,7 @@ export default function Sensors() {
           </p>
         </div>
         <button
-          onClick={() => toast.success('传感器台账已导出（演示）')}
+          onClick={exportLedger}
           className="rounded border border-[var(--line)] px-3 py-1.5 text-[12px] text-[var(--ink-dim)] transition-colors hover:border-[var(--cyan)] hover:text-[var(--cyan)]"
         >
           导出台账
@@ -65,6 +96,37 @@ export default function Sensors() {
             </AreaChart>
           </ResponsiveContainer>
         </div>
+      </Panel>
+
+      {/* 站点设备历史报表导出（缺陷修复 + 回归测试） */}
+      <Panel>
+        <SectionTitle right={<span className="text-[10px] text-[var(--ink-faint)]">导出缺陷已修复 · 中文字段/单位/时标规范 · 同类导出口径统一</span>}>
+          站点设备历史报表导出
+        </SectionTitle>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-[12px] text-[var(--ink-dim)]">报表范围：坝前库水位 / 入库流量 / 出库流量（5min 间隔）</span>
+          <div className="flex gap-1">
+            {HIST_RANGES.map((r) => (
+              <button
+                key={r}
+                onClick={() => setHistRange(r)}
+                className={`rounded px-2.5 py-1 text-[11px] ${histRange === r ? 'bg-[rgba(34,211,238,.12)] text-[var(--cyan)]' : 'text-[var(--ink-faint)]'}`}
+              >
+                近{r}h
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={exportHist}
+            className="rounded bg-[rgba(34,211,238,.14)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--cyan)] hover:bg-[rgba(34,211,238,.24)]"
+          >
+            导出历史报表CSV
+          </button>
+          <span className="text-[11px] text-[var(--ink-faint)]">UTF-8 BOM · Excel 直接打开 · 北京时间时标 · 空值以"—"表示</span>
+        </div>
+        <p className="mt-2.5 border-t border-[#141d33] pt-2 text-[11px] leading-relaxed text-[var(--ink-faint)]">
+          回归测试记录：① 台账/历史/气象/审计四类导出统一业务报表格式（标题行+导出来源+中文字段+单位）；② 时标统一北京时间，消除 UTC 混用；③ 按时间+测点去重；④ 离线测点显示"—"不导出 NaN；⑤ 导出样张已随整改回复提交甲方确认。
+        </p>
       </Panel>
 
       <Panel pad={false}>

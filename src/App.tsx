@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router';
-import { getSession, canManage } from './engine/auth';
+import { getSession, canManage, canOperate } from './engine/auth';
 import './App.css';
 import Login from './pages/Login';
 import Screen from './pages/Screen';
@@ -26,6 +26,13 @@ function RequireAdmin({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+// 管理后台整体需管理员及以上角色；普通操作员仅可访问监控大屏
+function RequireBackstage({ children }: { children: ReactNode }) {
+  const user = getSession();
+  if (!canOperate(user)) return <Navigate to="/screen" replace />;
+  return <>{children}</>;
+}
+
 export default function App() {
   return (
     <Routes>
@@ -43,7 +50,9 @@ export default function App() {
         path="/admin"
         element={
           <RequireAuth>
-            <AdminLayout />
+            <RequireBackstage>
+              <AdminLayout />
+            </RequireBackstage>
           </RequireAuth>
         }
       >

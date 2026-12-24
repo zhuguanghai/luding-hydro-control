@@ -4,12 +4,6 @@ import { login } from '../engine/auth';
 import { Led } from '../components/ui';
 import { Toaster, toast } from 'sonner';
 
-const DEMO = [
-  { label: '超级管理员', u: 'admin', p: 'admin123', color: 'var(--cyan)' },
-  { label: '管理员', u: 'manager', p: 'manager123', color: 'var(--mint)' },
-  { label: '普通操作员', u: 'operator', p: 'op123', color: 'var(--amber)' },
-];
-
 export default function Login() {
   const nav = useNavigate();
   const [username, setUsername] = useState('');
@@ -111,34 +105,17 @@ export default function Login() {
             </button>
           </form>
 
-          {/* 演示账号 */}
-          <div className="mt-7">
-            <div className="label-caps mb-2.5 text-center">演示账号（三级角色权限）</div>
-            <div className="grid grid-cols-3 gap-2">
-              {DEMO.map((d) => (
-                <button
-                  key={d.u}
-                  onClick={() => {
-                    setUsername(d.u);
-                    setPassword(d.p);
-                    doLogin(d.u, d.p);
-                  }}
-                  className="group rounded border border-[var(--line)] bg-[rgba(17,26,43,.5)] px-2 py-2.5 text-center transition-all hover:border-[var(--cyan)] hover:bg-[rgba(34,211,238,.06)]"
-                >
-                  <div className="flex items-center justify-center gap-1 text-[12px] font-medium" style={{ color: d.color }}>
-                    <Led color={d.color} />
-                    {d.label}
-                  </div>
-                  <div className="num mt-1 text-[10px] text-[var(--ink-faint)] group-hover:text-[var(--ink-dim)]">
-                    {d.u} / {d.p}
-                  </div>
-                </button>
-              ))}
-            </div>
+          {/* 账号与访问安全说明（不在页面列示任何账号口令） */}
+          <div className="mt-7 rounded border border-[var(--line)] bg-[rgba(17,26,43,.4)] p-3.5 text-[11px] leading-relaxed text-[var(--ink-faint)]">
+            <div className="label-caps mb-2 text-center">账号与访问安全</div>
+            <p>· 账号由系统管理员统一分配，本页面不列示任何账号口令；</p>
+            <p>· 口令以 SHA-256 哈希存储，连续失败 5 次临时锁定 5 分钟；</p>
+            <p>· 会话有效期 8 小时，普通操作员仅可访问监控大屏；</p>
+            <p>· 登录、退出及关键操作全程留痕，可在后台管理中审计。</p>
           </div>
         </div>
         <p className="mt-4 text-center text-[11px] text-[var(--ink-faint)]">
-          演示仿真环境 · 内置数据引擎驱动 · 账号数据仅保存于本浏览器
+          演示仿真环境 · 内置数据引擎驱动 · 口令哈希存储 · 账号数据仅保存于本浏览器
         </p>
       </div>
     </div>
