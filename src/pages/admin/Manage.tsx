@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CONST, saveCfg, fmtDate, fmtHM } from '../../engine/sim';
 import { useSimState } from '../../hooks/useSim';
-import { loadUsers, saveUsers, type User, type Role } from '../../engine/auth';
+import { loadUsers, saveUsers, hashPassword, audit, loadAudit, type User, type Role } from '../../engine/auth';
 import { Led, Panel, Pill, SectionTitle, Td, Th } from '../../components/ui';
 import { toast } from 'sonner';
 
@@ -72,7 +72,8 @@ function UsersTab() {
             onClick={() => {
               if (!name.trim() || !pwd.trim()) return toast.error('请填写用户名与密码');
               if (users.some((u) => u.username === name.trim())) return toast.error('用户名已存在');
-              commit([...users, { username: name.trim(), password: pwd, role, status: '正常', lastLogin: '—' }]);
+              commit([...users, { username: name.trim(), password: hashPassword(pwd), role, status: '正常', lastLogin: '—' }]);
+              audit('新增用户', `创建账号 ${name.trim()}（${role}），口令哈希存储`);
               setName(''); setPwd('');
               toast.success('用户已创建');
             }}
@@ -100,6 +101,7 @@ function UsersTab() {
                     onChange={(e) => {
                       u.role = e.target.value as Role;
                       commit(users);
+                      audit('角色调整', `${u.username} 角色调整为 ${u.role}`);
                       toast.success(`${u.username} 角色已调整为 ${u.role}`);
                     }}
                     className="rounded border border-[var(--line)] bg-[var(--panel)] px-2 py-1 text-[12px] outline-none"
@@ -120,6 +122,7 @@ function UsersTab() {
                       onClick={() => {
                         u.status = u.status === '正常' ? '冻结' : '正常';
                         commit(users);
+                        audit('账号状态变更', `${u.username} ${u.status === '冻结' ? '冻结' : '解冻'}`);
                         toast.success(`${u.username} 已${u.status === '冻结' ? '冻结' : '解冻'}`);
                       }}
                       className="rounded border border-[var(--line)] px-2.5 py-1 text-[11px] text-[var(--ink-dim)] hover:border-[var(--amber)] hover:text-[var(--amber)]"
@@ -128,8 +131,9 @@ function UsersTab() {
                     </button>
                     <button
                       onClick={() => {
-                        u.password = 'Init@123';
+                        u.password = hashPassword('Init@123');
                         commit(users);
+                        audit('重置密码', `${u.username} 口令重置为初始口令（哈希存储），首次登录后需修改`);
                         toast.success(`${u.username} 密码已重置为 Init@123`);
                       }}
                       className="rounded border border-[var(--line)] px-2.5 py-1 text-[11px] text-[var(--ink-dim)] hover:border-[var(--cyan)] hover:text-[var(--cyan)]"
@@ -144,7 +148,7 @@ function UsersTab() {
         </table>
       </Panel>
       <p className="text-[11px] text-[var(--ink-faint)]">
-        支持批量导入/导出、登录日志查询。当前为演示环境，用户数据仅保存在本浏览器（localStorage）。
+        支持批量导入/导出、登录日志查询。口令以 SHA-256 哈希存储，页面与数据库均不保存明文；当前为演示环境，用户数据仅保存在本浏览器（localStorage）。
       </p>
     </div>
   );
@@ -278,8 +282,49 @@ function DataTab() {
 /* ---------------- 行为监测 ---------------- */
 function BehaviorTab() {
   const s = useSimState();
+  const records = loadAudit();
+  const exportAudit = () => {
+    const header = '时间,用户,角色,操作类型,操作详情';
+    const rows = records.map((r) => [r.t, r.user, r.role, r.action, r.detail].map((x) => `"${String(x).replaceAll('"', '""')}"`).join(','));
+    const csv = '﻿' + [header, ...rows].join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `操作审计_${fmtDate(Date.now())}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    audit('导出审计日志', `导出 ${records.length} 条操作审计记录`);
+    toast.success('审计日志已导出（UTF-8 CSV）');
+  };
   return (
     <div className="space-y-3">
+      <Panel pad={false}>
+        <div className="flex items-center justify-between border-b border-[var(--line)] p-3">
+          <span className="label-caps">账号与操作审计（登录 / 退出 / 权限变更 / 关键操作 · 保留最近500条）</span>
+          <button onClick={exportAudit} className="rounded border border-[var(--line)] px-2.5 py-1 text-[11px] text-[var(--ink-dim)] hover:border-[var(--cyan)] hover:text-[var(--cyan)]">
+            导出审计CSV
+          </button>
+        </div>
+        <div className="max-h-[300px] overflow-y-auto">
+          <table className="w-full min-w-[720px]">
+            <thead><tr><Th>时间</Th><Th>用户</Th><Th>角色</Th><Th>操作类型</Th><Th>操作详情</Th></tr></thead>
+            <tbody>
+              {records.length === 0 && (
+                <tr><Td mono={false} className="text-[var(--ink-faint)]" >暂无审计记录，登录与关键操作将自动留痕</Td><Td>—</Td><Td>—</Td><Td>—</Td><Td>—</Td></tr>
+              )}
+              {records.map((r, i) => (
+                <tr key={i} className="hover:bg-[rgba(17,26,43,.5)]">
+                  <Td className="text-[var(--ink-faint)]">{r.t}</Td>
+                  <Td className="text-[var(--cyan)]">{r.user}</Td>
+                  <Td mono={false}>{r.role}</Td>
+                  <Td mono={false}>{r.action}</Td>
+                  <Td mono={false} className="text-[var(--ink-dim)]">{r.detail}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
       <Panel>
         <SectionTitle>操作行为日志（闸门干预 / 机组启停 / 工况切换 / 数据导入 实时留痕）</SectionTitle>
         <div className="max-h-[420px] space-y-1.5 overflow-y-auto pr-1">
